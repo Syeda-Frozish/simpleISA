@@ -8,6 +8,7 @@
 
 import { IMEM_SIZE, DMEM_SIZE, decode, disassemble, toHex, toSigned16 } from './isa.js';
 import { RegisterFile, Memory, alu, control, CPUError, ALU_SYMBOL } from './components.js';
+import { mux } from './datapath.js';
 
 // Unit IDs used in trace steps. The visualizer maps each one to a box in the datapath SVG.
 export const UNITS = {
@@ -46,7 +47,9 @@ export class SingleCycleCPU {
     this.cycle++;
     const pc = this.pc;
     const steps = [];
-    const add = (unit, caption, values = {}) => steps.push({ unit, caption, values });
+    // Each step names the unit or units its input really came from (`from`, DATAPATH.md section 13).
+    // The first one is the wire the animation follows; the others light up at the same time.
+    const add = (unit, caption, values, from) => steps.push({ unit, caption, values, from });
     const record = {
       cycle: this.cycle,
       pc,
@@ -60,119 +63,209 @@ export class SingleCycleCPU {
       nextPc: null,
       halted: false,
       error: null,
+      signals: null, // stage 7: filled in the finally block below
     };
 
+    // The 25 data signals (DATAPATH.md section 6) and the control signals. Each is set once,
+    // where its unit produces it, and the register, memory and PC updates below use these same
+    // variables. A signal the instruction does not produce (a gated unit that is off, a port whose
+    // select is don't care), or does not reach because of an error, stays null (sections 11 and
+    // 12). The finally block copies them into record.signals; nothing is calculated again there.
+    let instruction = null;
+    let pcPlus1 = null;
+    let opcode = null;
+    let f11_9 = null;
+    let f8_6 = null;
+    let f5_3 = null;
+    let imm6 = null;
+    let addr12 = null;
+    let readReg1 = null;
+    let readReg2 = null;
+    let readData1 = null;
+    let readData2 = null;
+    let writeReg = null;
+    let writeData = null;
+    let writeEffective = null;
+    let signExtImm = null;
+    let aluInB = null;
+    let aluResult = null;
+    let zero = null;
+    let memReadData = null;
+    let branchTarget = null;
+    let taken = null;
+    let pcAfterBranch = null;
+    let nextPc = null;
+    let c = null; // the control signals
+
     try {
-      // 1. FETCH
-      add(UNITS.PC, `PC = ${pc}: address of the next instruction`, { pc });
+      // 1. FETCH. The PC + 1 adder is always on: PCPlus1 exists even if the fetch fails (E6).
+      add(UNITS.PC, `PC = ${pc}: address of the next instruction`, { pc }, []);
+      pcPlus1 = pc + 1;
       const word = this.imem.read(pc);
+      instruction = word;
       const d = decode(word);
+      // Field split (always on; in hardware only wiring), DATAPATH.md section 6.
+      opcode = (word >> 12) & 0xf;
+      f11_9 = (word >> 9) & 7; // rd (R-type) or rA (I-type)
+      f8_6 = (word >> 6) & 7; // rs (R-type) or rB (I-type)
+      f5_3 = (word >> 3) & 7; // rt (R-type)
+      imm6 = word & 0x3f; // unsigned, 0-63
+      addr12 = word & 0xfff; // unsigned, 0-4095
       record.word = word;
       record.hex = toHex(word);
       record.asm = disassemble(word);
       record.name = d.name;
-      add(UNITS.IMEM, `Fetch IMEM[${pc}] = ${toHex(word)} → ${record.asm}`, { address: pc, word });
+      add(UNITS.IMEM, `Fetch IMEM[${pc}] = ${toHex(word)} → ${record.asm}`, { address: pc, word }, [UNITS.PC]);
 
       // 2. DECODE + CONTROL
-      const c = control(d.name); // throws on reserved opcode
+      c = control(d.name); // throws on reserved opcode
       record.control = c;
-      add(UNITS.CONTROL, `Opcode ${d.opcode.toString(2).padStart(4, '0')} = ${d.name}: ${describeControl(c)}`, {
-        opcode: d.opcode,
-        signals: c,
-      });
+      // The CONTROL step keeps showing only the ten original signals, exactly as before
+      // stage 3, so the trace does not change. All 13 signals are in record.control.
+      const { branchNE, reg1Sel, reg2Sel, ...originalSignals } = c;
+      add(UNITS.CONTROL, `Opcode ${opcode.toString(2).padStart(4, '0')} = ${d.name}: ${describeControl(c)}`, {
+        opcode,
+        signals: originalSignals,
+      }, [UNITS.IMEM]);
 
-      if (c.halt) {
-        this.halted = true;
-        record.halted = true;
-        record.nextPc = pc;
-        add(UNITS.NEXTPC, 'HALT: the CPU stops', { pc });
-        return record;
-      }
+      // ALWAYS-ON UNITS (DATAPATH.md section 8, step 3). They produce a value for every decoded
+      // instruction, used or not, so these signals are filled even if a later unit stops the CPU.
+      //   Sign-extend:  SignExtImm = Imm6 widened to a raw 16-bit value (e.g. -3 -> 65533)
+      //   Branch adder: BranchTarget = PCPlus1 + SignExtImm, a separate adder that adds the offset
+      //                 as a signed number and is not cut to 16 bits, so a target such as -1
+      //                 reaches the range check unchanged
+      signExtImm = imm6 & 0x20 ? imm6 | 0xffc0 : imm6;
+      branchTarget = pcPlus1 + toSigned16(signExtImm);
 
-      if (c.jump) {
-        this.pc = d.address;
-        record.nextPc = this.pc;
-        add(UNITS.NEXTPC, `Jump: PC = ${d.address}`, { from: pc, to: d.address });
-        return record;
-      }
+      // From stage 5, J and HALT no longer leave step() here: every instruction goes through the
+      // same datapath, and the gates below (register read, ALU, memory, write-back) keep the units
+      // that J and HALT do not use switched off. Their next PC comes from the next-PC logic (step 8).
 
-      // 3. READ REGISTERS
-      //   R-type:        ALU inputs are rs and rt
-      //   BEQ/BNE:       ALU compares rA and rB
-      //   ADDI/LW/SW:    ALU input is rB (+ immediate); SW also reads rA = value to store
-      const isR = d.format === 'R';
-      const aReg = c.branch ? d.rA : isR ? d.rs : d.rB;
-      const bReg = c.branch ? d.rB : isR ? d.rt : null;
-      const aVal = this.regs.read(aReg);
-      const bVal = bReg === null ? null : this.regs.read(bReg);
-      const storeVal = c.memWrite ? this.regs.read(d.rA) : null;
-
-      const reads = [`R${aReg} = ${toSigned16(aVal)}`];
-      if (bReg !== null) reads.push(`R${bReg} = ${toSigned16(bVal)}`);
-      if (c.memWrite) reads.push(`R${d.rA} = ${toSigned16(storeVal)} (value to store)`);
-      const regValues = { [`R${aReg}`]: aVal };
-      if (bReg !== null) regValues[`R${bReg}`] = bVal;
-      if (c.memWrite) regValues[`R${d.rA}`] = storeVal;
-      add(UNITS.REGFILE, `Read ${reads.join(', ')}`, regValues);
-
-      // 4. SIGN-EXTEND the immediate (I-type that uses it in the ALU)
-      let aluB = bVal;
-      if (c.aluSrc === 'imm') {
-        aluB = d.imm & 0xffff;
-        add(UNITS.SIGNEXT, `Sign-extend immediate ${d.imm} to 16 bits`, { imm: d.imm });
-      } else if (c.branch) {
-        add(UNITS.SIGNEXT, `Sign-extend branch offset ${d.imm}`, { imm: d.imm });
-      }
-
-      // 5. ALU
-      const { result, zero } = alu(c.aluOp, aVal, aluB);
-      add(UNITS.ALU, aluCaption(c, aVal, aluB, result, zero), { op: c.aluOp, a: aVal, b: aluB, result, zero });
-
-      // 6. DATA MEMORY
-      let memData = null;
-      if (c.memRead) {
-        memData = this.dmem.read(result);
-        add(UNITS.DMEM, `Load DMEM[${result}] = ${toSigned16(memData)}`, { address: result, value: memData });
-      } else if (c.memWrite) {
-        const old = this.dmem.read(result);
-        this.dmem.write(result, storeVal);
-        record.changes.mem = { address: result, old, new: storeVal };
-        add(UNITS.DMEM, `Store ${toSigned16(storeVal)} into DMEM[${result}]`, { address: result, value: storeVal });
-      }
-
-      // 7. WRITE BACK
-      if (c.regWrite) {
-        const dest = c.regDst === 'rd' ? d.rd : d.rA;
-        const value = c.memToReg ? memData : result;
-        const old = this.regs.read(dest);
-        this.regs.write(dest, value);
-        if (dest === 0) {
-          add(UNITS.WB, `Write to R0 ignored (R0 is always 0)`, { reg: 0, value });
-        } else {
-          record.changes.reg = { index: dest, old, new: value & 0xffff };
-          add(UNITS.WB, `Write ${toSigned16(value)} into R${dest} (from ${c.memToReg ? 'memory' : 'ALU'})`, {
-            reg: dest,
-            value,
-          });
+      // 3. READ REGISTERS: two read ports (DATAPATH.md section 9). The register file is used only
+      //    by instructions that read a register, i.e. Reg1Sel is set; J and HALT read none
+      //    (section 11). Each port's register number comes from its own mux:
+      //      Reg1Sel mux: 'F8_6' -> F8_6, 'F11_9' -> F11_9                       gives ReadReg1
+      //      Reg2Sel mux: 'F5_3' -> F5_3, 'F8_6' -> F8_6, 'F11_9' -> F11_9        gives ReadReg2
+      //    Port 2 has its own enable: it reads only when Reg2Sel is set (R-type, SW, BEQ, BNE), so
+      //    ReadReg2 and ReadData2 are null for ADDI, LW, J and HALT. For SW, port 2 reads rA
+      //    (Reg2Sel = F11_9): ReadData2 is the value to store. R0 always reads 0.
+      if (c.reg1Sel !== null) {
+        readReg1 = mux(c.reg1Sel, [['F8_6', f8_6], ['F11_9', f11_9]], 'Reg1Sel');
+        readData1 = this.regs.read(readReg1);
+        if (c.reg2Sel !== null) {
+          readReg2 = mux(c.reg2Sel, [['F5_3', f5_3], ['F8_6', f8_6], ['F11_9', f11_9]], 'Reg2Sel');
+          readData2 = this.regs.read(readReg2);
         }
+
+        // The trace step lists port 1, then port 2, with the same caption and values as before
+        // stage 6. For SW, port 2's register is marked "(value to store)".
+        const reads = [`R${readReg1} = ${toSigned16(readData1)}`];
+        const regValues = { [`R${readReg1}`]: readData1 };
+        if (readReg2 !== null) {
+          reads.push(`R${readReg2} = ${toSigned16(readData2)}${c.memWrite ? ' (value to store)' : ''}`);
+          regValues[`R${readReg2}`] = readData2;
+        }
+        add(UNITS.REGFILE, `Read ${reads.join(', ')}`, regValues, [UNITS.IMEM]);
       }
 
-      // 8. NEXT PC
-      let next = pc + 1;
-      if (c.branch) {
-        const taken = c.branch === 'EQ' ? zero : !zero;
-        if (taken) {
-          next = pc + 1 + d.imm;
-          add(UNITS.NEXTPC, `Branch taken: PC = ${pc} + 1 + (${d.imm}) = ${next}`, { taken, to: next });
+      // 4. SIGN-EXTEND: SignExtImm was produced above (always on). The trace step is shown only
+      //    for instructions that use it, at the same place and with the same words as before.
+      if (c.aluSrc === 'imm') {
+        add(UNITS.SIGNEXT, `Sign-extend immediate ${d.imm} to 16 bits`, { imm: d.imm }, [UNITS.IMEM]);
+      } else if (c.branch) {
+        add(UNITS.SIGNEXT, `Sign-extend branch offset ${d.imm}`, { imm: d.imm }, [UNITS.IMEM]);
+      }
+
+      // 5. ALU (gated: runs only when ALUOp is set). Input A is ReadData1; input B comes
+      //    from the ALUSrc mux: 'reg' -> ReadData2, 'imm' -> SignExtImm.
+      if (c.aluOp !== null) {
+        aluInB = mux(c.aluSrc, [['reg', readData2], ['imm', signExtImm]], 'ALUSrc');
+        ({ result: aluResult, zero } = alu(c.aluOp, readData1, aluInB));
+        // ALU inputs: A from register port 1; B from the ALUSrc mux (register port 2 or sign-extend)
+        add(UNITS.ALU, aluCaption(c, readData1, aluInB, aluResult, zero), { op: c.aluOp, a: readData1, b: aluInB, result: aluResult, zero },
+          c.aluSrc === 'imm' ? [UNITS.REGFILE, UNITS.SIGNEXT] : [UNITS.REGFILE]);
+      }
+
+      // 6. DATA MEMORY (gated: read only when MemRead, written only when MemWrite).
+      //    The address is ALUResult. MemReadData stays null unless memory is read.
+      //    The store data is ReadData2: for SW, read port 2 reads rA (Reg2Sel = F11_9).
+      if (c.memRead) {
+        memReadData = this.dmem.read(aluResult);
+        add(UNITS.DMEM, `Load DMEM[${aluResult}] = ${toSigned16(memReadData)}`, { address: aluResult, value: memReadData }, [UNITS.ALU]);
+      } else if (c.memWrite) {
+        const old = this.dmem.read(aluResult); // trace bookkeeping for changes.mem.old, not a datapath signal
+        this.dmem.write(aluResult, readData2);
+        record.changes.mem = { address: aluResult, old, new: readData2 };
+        // address from the ALU, store data from register port 2
+        add(UNITS.DMEM, `Store ${toSigned16(readData2)} into DMEM[${aluResult}]`, { address: aluResult, value: readData2 }, [UNITS.ALU, UNITS.REGFILE]);
+      }
+
+      // 7. WRITE BACK (gated: only when RegWrite). WriteReg is F11_9: both destination fields,
+      //    rd (R-type) and rA (I-type), are bits 11-9, so RegDst has no effect and is not a mux
+      //    (decision D3; control() still outputs regDst because the pipelined CPU reads it).
+      //    WriteData comes from the MemToReg mux: false -> ALUResult, true -> MemReadData.
+      //    WriteEffective: the write really changes a register (RegWrite = 1 and WriteReg is not
+      //    R0); false when RegWrite = 0.
+      if (c.regWrite) {
+        writeReg = f11_9;
+        writeData = mux(c.memToReg, [[false, aluResult], [true, memReadData]], 'MemToReg');
+        writeEffective = writeReg !== 0;
+        const old = this.regs.read(writeReg); // trace bookkeeping for changes.reg.old, not a read port
+        this.regs.write(writeReg, writeData);
+        const wbFrom = c.memToReg ? [UNITS.DMEM] : [UNITS.ALU]; // the MemToReg mux's selected input
+        if (writeReg === 0) {
+          add(UNITS.WB, `Write to R0 ignored (R0 is always 0)`, { reg: 0, value: writeData }, wbFrom);
         } else {
-          add(UNITS.NEXTPC, `Branch not taken: PC = ${pc} + 1 = ${next}`, { taken, to: next });
+          record.changes.reg = { index: writeReg, old, new: writeData & 0xffff };
+          add(UNITS.WB, `Write ${toSigned16(writeData)} into R${writeReg} (from ${c.memToReg ? 'memory' : 'ALU'})`, {
+            reg: writeReg,
+            value: writeData,
+          }, wbFrom);
         }
       } else {
-        add(UNITS.NEXTPC, `PC = ${pc} + 1 = ${next}`, { to: next });
+        writeEffective = false;
       }
-      if (next < 0 || next >= IMEM_SIZE) throw new CPUError(`Next PC ${next} is outside instruction memory`);
-      this.pc = next;
-      record.nextPc = next;
+
+      // 8. NEXT PC (DATAPATH.md section 10). All of this is always on. BranchTarget was produced
+      //    by the branch adder above.
+      //   Taken         = Branch and (Zero xor BranchNE)
+      //   PCAfterBranch = PCSrc mux:  false -> PCPlus1,       true -> BranchTarget
+      //   Jump mux                    false -> PCAfterBranch, true -> Addr12
+      //   Halt switches off the PC write, so NextPC = PC (Halt is not a mux, DATAPATH.md section 7)
+      taken = c.branch !== null && zero !== c.branchNE;
+      pcAfterBranch = mux(taken, [[false, pcPlus1], [true, branchTarget]], 'PCSrc');
+      const jumpMuxOut = mux(c.jump, [[false, pcAfterBranch], [true, addr12]], 'Jump');
+      nextPc = c.halt ? pc : jumpMuxOut;
+
+      // The trace step: one NEXTPC step per instruction, with the same captions and values as before.
+      // Its sources: HALT only the Halt control line; J the jump address (Addr12) and Jump; a branch
+      // Zero from the ALU, the offset into the branch adder, and the PC into the PC + 1 adder;
+      // every other instruction only the PC (PC + 1).
+      if (c.halt) {
+        add(UNITS.NEXTPC, 'HALT: the CPU stops', { pc }, [UNITS.CONTROL]);
+      } else if (c.jump) {
+        add(UNITS.NEXTPC, `Jump: PC = ${nextPc}`, { from: pc, to: nextPc }, [UNITS.IMEM, UNITS.CONTROL]);
+      } else if (c.branch && taken) {
+        add(UNITS.NEXTPC, `Branch taken: PC = ${pc} + 1 + (${d.imm}) = ${nextPc}`, { taken, to: nextPc }, [UNITS.ALU, UNITS.SIGNEXT, UNITS.PC]);
+      } else if (c.branch) {
+        add(UNITS.NEXTPC, `Branch not taken: PC = ${pc} + 1 = ${nextPc}`, { taken, to: nextPc }, [UNITS.ALU, UNITS.SIGNEXT, UNITS.PC]);
+      } else {
+        add(UNITS.NEXTPC, `PC = ${pc} + 1 = ${nextPc}`, { to: nextPc }, [UNITS.PC]);
+      }
+
+      // Range check (rule E4), after this instruction's own register or memory write. As before,
+      // HALT is not checked (its PC does not change) and J is not checked: a J target above 255 is
+      // accepted and the next fetch fails instead (rules E5 and E6, known issue B7, kept by D5).
+      if (!c.halt && !c.jump && (nextPc < 0 || nextPc >= IMEM_SIZE)) {
+        throw new CPUError(`Next PC ${nextPc} is outside instruction memory`);
+      }
+      if (c.halt) {
+        this.halted = true; // PC write disabled: the PC keeps its value
+        record.halted = true;
+      } else {
+        this.pc = nextPc;
+      }
+      record.nextPc = nextPc;
       return record;
     } catch (e) {
       if (!(e instanceof CPUError)) throw e;
@@ -181,6 +274,37 @@ export class SingleCycleCPU {
       record.halted = true;
       record.error = e.message;
       return record;
+    } finally {
+      // Stage 7: copy the signals into the record, in the order of DATAPATH.md section 6, plus the
+      // 13 control signals (null when the control unit was not reached: E6, E2).
+      record.signals = {
+        pc,
+        instruction,
+        pcPlus1,
+        opcode,
+        f11_9,
+        f8_6,
+        f5_3,
+        imm6,
+        addr12,
+        readReg1,
+        readReg2,
+        readData1,
+        readData2,
+        writeReg,
+        writeData,
+        writeEffective,
+        signExtImm,
+        aluInB,
+        aluResult,
+        zero,
+        memReadData,
+        branchTarget,
+        taken,
+        pcAfterBranch,
+        nextPc,
+        control: c === null ? null : { ...c },
+      };
     }
   }
 

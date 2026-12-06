@@ -217,3 +217,11 @@ table.compare td:nth-child(2) { color: var(--text); }
 .bar.single { background: #8b91ad; }
 .bar.piped { background: var(--accent); }
 .bar-val { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
+
+/* Signal inspector (O2 V1 stage 9) */
+.signals-box { max-height: 320px; }
+.signals-box p { margin: 8px; }
+table.signals td { white-space: nowrap; }
+table.signals td.sig-empty { color: var(--muted); }
+table.signals td.sig-meaning { color: var(--muted); font-family: system-ui, 'Segoe UI', sans-serif; white-space: normal; }
+table.signals tr.sig-group td { color: var(--muted); background: var(--bg); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }

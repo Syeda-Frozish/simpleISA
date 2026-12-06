@@ -76,7 +76,10 @@ export const ALU_SYMBOL = { ADD: '+', SUB: '-', AND: '&', OR: '|', XOR: '^', SLT
 
 // ---------------- Control unit ----------------
 // Looks at the instruction name (from the opcode) and produces the control signals.
-// This is the table in ISA_SPEC.md section 4.
+// This is the table in ISA_SPEC.md section 4 (and DATAPATH.md section 5).
+// The first ten fields are unchanged since fb6c51e; the pipelined CPU reads them.
+// The last three (branchNE, reg1Sel, reg2Sel) were added in O2 V1 stage 3 for the
+// single-cycle datapath; the pipelined CPU never reads them.
 const NONE = {
   regWrite: false, // write a register at the end?
   regDst: null,    // which field is the destination: 'rd' (R-type) or 'rA' (I-type)
@@ -86,19 +89,22 @@ const NONE = {
   memWrite: false,
   memToReg: false, // write-back value comes from memory (true) or ALU (false)
   branch: null,    // 'EQ' (BEQ), 'NE' (BNE) or null
+  branchNE: false, // true only for BNE: take the branch when Zero is false
   jump: false,
   halt: false,
+  reg1Sel: null,   // register read port 1 reads bits 'F8_6' or 'F11_9' (null: port not used)
+  reg2Sel: null,   // register read port 2 reads bits 'F5_3', 'F8_6' or 'F11_9' (null: port not used)
 };
 
 export function control(name) {
   const fmt = INSTRUCTIONS[name]?.format;
-  if (fmt === 'R') return { ...NONE, regWrite: true, regDst: 'rd', aluOp: name };
+  if (fmt === 'R') return { ...NONE, regWrite: true, regDst: 'rd', aluOp: name, reg1Sel: 'F8_6', reg2Sel: 'F5_3' };
   switch (name) {
-    case 'ADDI': return { ...NONE, regWrite: true, regDst: 'rA', aluSrc: 'imm', aluOp: 'ADD' };
-    case 'LW':   return { ...NONE, regWrite: true, regDst: 'rA', aluSrc: 'imm', aluOp: 'ADD', memRead: true, memToReg: true };
-    case 'SW':   return { ...NONE, aluSrc: 'imm', aluOp: 'ADD', memWrite: true };
-    case 'BEQ':  return { ...NONE, aluOp: 'SUB', branch: 'EQ' };
-    case 'BNE':  return { ...NONE, aluOp: 'SUB', branch: 'NE' };
+    case 'ADDI': return { ...NONE, regWrite: true, regDst: 'rA', aluSrc: 'imm', aluOp: 'ADD', reg1Sel: 'F8_6' };
+    case 'LW':   return { ...NONE, regWrite: true, regDst: 'rA', aluSrc: 'imm', aluOp: 'ADD', memRead: true, memToReg: true, reg1Sel: 'F8_6' };
+    case 'SW':   return { ...NONE, aluSrc: 'imm', aluOp: 'ADD', memWrite: true, reg1Sel: 'F8_6', reg2Sel: 'F11_9' };
+    case 'BEQ':  return { ...NONE, aluOp: 'SUB', branch: 'EQ', reg1Sel: 'F11_9', reg2Sel: 'F8_6' };
+    case 'BNE':  return { ...NONE, aluOp: 'SUB', branch: 'NE', branchNE: true, reg1Sel: 'F11_9', reg2Sel: 'F8_6' };
     case 'J':    return { ...NONE, jump: true };
     case 'HALT': return { ...NONE, halt: true };
     default: throw new CPUError(`Reserved/unknown opcode (${name})`);

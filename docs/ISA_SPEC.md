@@ -1,4 +1,4 @@
-# SimpleISA — Instruction Set Specification (v1.0)
+# SimpleISA — Instruction Set Specification (v1.1)
 
 This document is the single source of truth for the SimpleISA project.
 The assembler, single-cycle CPU, pipelined CPU and visualizer must all follow it.
@@ -106,28 +106,41 @@ Meaning: `rd = rs <op> rt`. The unused bits must be `000`.
 
 ## 4. Control signals (reference for the CPUs)
 
-| Instr | RegWrite | RegDst | ALUSrc | ALUOp | MemRead | MemWrite | MemToReg | Branch | Jump | Halt |
-|---|---|---|---|---|---|---|---|---|---|---|
-| ADD  | 1 | rd | reg | ADD | 0 | 0 | ALU | — | 0 | 0 |
-| SUB  | 1 | rd | reg | SUB | 0 | 0 | ALU | — | 0 | 0 |
-| AND  | 1 | rd | reg | AND | 0 | 0 | ALU | — | 0 | 0 |
-| OR   | 1 | rd | reg | OR  | 0 | 0 | ALU | — | 0 | 0 |
-| XOR  | 1 | rd | reg | XOR | 0 | 0 | ALU | — | 0 | 0 |
-| SLT  | 1 | rd | reg | SLT | 0 | 0 | ALU | — | 0 | 0 |
-| SLL  | 1 | rd | reg | SLL | 0 | 0 | ALU | — | 0 | 0 |
-| SRL  | 1 | rd | reg | SRL | 0 | 0 | ALU | — | 0 | 0 |
-| ADDI | 1 | rA | imm | ADD | 0 | 0 | ALU | — | 0 | 0 |
-| LW   | 1 | rA | imm | ADD | 1 | 0 | Mem | — | 0 | 0 |
-| SW   | 0 | —  | imm | ADD | 0 | 1 | —   | — | 0 | 0 |
-| BEQ  | 0 | —  | reg | SUB | 0 | 0 | —   | EQ | 0 | 0 |
-| BNE  | 0 | —  | reg | SUB | 0 | 0 | —   | NE | 0 | 0 |
-| J    | 0 | —  | —   | —   | 0 | 0 | —   | — | 1 | 0 |
-| HALT | 0 | —  | —   | —   | 0 | 0 | —   | — | 0 | 1 |
+| Instr | RegWrite | RegDst | ALUSrc | ALUOp | MemRead | MemWrite | MemToReg | Branch | BranchNE | Jump | Halt | Reg1Sel | Reg2Sel |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| ADD  | 1 | rd | reg | ADD | 0 | 0 | ALU | — | — | 0 | 0 | F8_6 | F5_3 |
+| SUB  | 1 | rd | reg | SUB | 0 | 0 | ALU | — | — | 0 | 0 | F8_6 | F5_3 |
+| AND  | 1 | rd | reg | AND | 0 | 0 | ALU | — | — | 0 | 0 | F8_6 | F5_3 |
+| OR   | 1 | rd | reg | OR  | 0 | 0 | ALU | — | — | 0 | 0 | F8_6 | F5_3 |
+| XOR  | 1 | rd | reg | XOR | 0 | 0 | ALU | — | — | 0 | 0 | F8_6 | F5_3 |
+| SLT  | 1 | rd | reg | SLT | 0 | 0 | ALU | — | — | 0 | 0 | F8_6 | F5_3 |
+| SLL  | 1 | rd | reg | SLL | 0 | 0 | ALU | — | — | 0 | 0 | F8_6 | F5_3 |
+| SRL  | 1 | rd | reg | SRL | 0 | 0 | ALU | — | — | 0 | 0 | F8_6 | F5_3 |
+| ADDI | 1 | rA | imm | ADD | 0 | 0 | ALU | — | — | 0 | 0 | F8_6 | — |
+| LW   | 1 | rA | imm | ADD | 1 | 0 | Mem | — | — | 0 | 0 | F8_6 | — |
+| SW   | 0 | —  | imm | ADD | 0 | 1 | —   | — | — | 0 | 0 | F8_6 | F11_9 |
+| BEQ  | 0 | —  | reg | SUB | 0 | 0 | —   | EQ | 0 | 0 | 0 | F11_9 | F8_6 |
+| BNE  | 0 | —  | reg | SUB | 0 | 0 | —   | NE | 1 | 0 | 0 | F11_9 | F8_6 |
+| J    | 0 | —  | —   | —   | 0 | 0 | —   | — | — | 1 | 0 | — | — |
+| HALT | 0 | —  | —   | —   | 0 | 0 | —   | — | — | 0 | 1 | — | — |
 
+- **— (don't care):** the signal has no effect for that instruction, so its value does not
+  matter. The control unit still outputs a fixed default for it, listed in `docs/DATAPATH.md` §5.
 - **RegDst:** which field names the destination register (`rd` for R-type, `rA` for I-type).
+  In SimpleISA it **has no effect**: `rd` and `rA` are the same bits (11–9), so the destination
+  is always bits 11–9. It is kept because the CPUs read it.
 - **ALUSrc:** second ALU input comes from a register (`rt` / `rB`) or the sign-extended immediate.
 - **Branch:** `EQ` = take if ALU result is zero; `NE` = take if non-zero.
+- **BranchNE:** `1` for BNE, `0` for BEQ. The branch is taken when Branch is on and
+  (Zero xor BranchNE) is true. It carries the same information as Branch's `EQ`/`NE`, as one bit.
+- **Reg1Sel / Reg2Sel:** which instruction bits give the register number for register-file read
+  port 1 / read port 2: `F11_9` = bits 11–9 (`rd` or `rA`), `F8_6` = bits 8–6 (`rs` or `rB`),
+  `F5_3` = bits 5–3 (`rt`). For SW, port 2 reads `rA`, the value to store.
 - Any write to `R0` is discarded.
+- The full signal-level datapath (every signal, mux and wire) is in `docs/DATAPATH.md`.
+- What happens on errors and stops (what is kept, where the PC stays) is described in
+  `docs/COMPATIBILITY_RULES.md`. Those rules are existing implementation behaviour of the v1.0
+  CPUs, not part of this specification.
 
 ---
 
@@ -240,3 +253,4 @@ Adding any of these requires updating this spec first, then the assembler, CPUs 
 | Version | Date | Change |
 |---|---|---|
 | 1.0 | 2026-11-21 | Initial locked specification |
+| 1.1 | 2026-12-05 | Control table: added BranchNE, Reg1Sel, Reg2Sel; notes on don't care and RegDst; no change to instructions or encodings |

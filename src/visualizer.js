@@ -3,6 +3,13 @@
 // It reads a trace record from the CPU (see docs/TRACE_FORMAT.md) and moves a marker
 // from unit to unit in the order of record.steps, showing each step's caption.
 // Units the instruction does not use are dimmed.
+//
+// O2 V1 stage 8: each step says where its input really came from (`step.from`, a list of units).
+// The marker travels along the wire from the first of those units; the wires from the others
+// light up at the same time. Steps without `from` are animated exactly as before (from the
+// previous step's unit). LAYOUT and ROUTES are exported so tests can check every wire.
+// Stage 8 revision 2: for those old steps the three paths removed from the diagram are kept as
+// hidden LEGACY_ROUTES, so an old record is animated along the same paths as before stage 8.
 
 import { toSigned16, toHex } from './isa.js';
 
@@ -11,7 +18,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 // ---------------- Layout: where each unit is drawn ----------------
 // Each key matches a unit ID used in trace steps. To redesign (e.g. in Figma),
 // keep these IDs and change the coordinates.
-const LAYOUT = {
+export const LAYOUT = {
   PC:      { x: 20,  y: 170, w: 60,  h: 60,  label: 'PC' },
   IMEM:    { x: 120, y: 150, w: 110, h: 100, label: 'Instruction\nMemory' },
   CONTROL: { x: 270, y: 30,  w: 120, h: 50,  label: 'Control' },
@@ -23,25 +30,40 @@ const LAYOUT = {
   NEXTPC:  { x: 600, y: 30,  w: 140, h: 50,  label: 'Next PC' },
 };
 
-// ---------------- Wires: the path the marker follows between two units ----------------
-// Key "A>B" = moving from unit A to unit B. Points are [x, y].
-const ROUTES = {
+// ---------------- Wires: the real connections between units ----------------
+// Key "A>B" = a wire from unit A to unit B (docs/DATAPATH.md section 13). Points are [x, y].
+// Stage 8 (decision D8): removed REGFILE>SIGNEXT, DMEM>NEXTPC and WB>NEXTPC, which do not exist
+// in the hardware; added the six wires marked "new" below.
+export const ROUTES = {
   'PC>IMEM':         [[80, 200], [120, 200]],
+  'PC>NEXTPC':       [[70, 170], [70, 22], [650, 22], [650, 30]],                       // new: PC into the PC + 1 adder
   'IMEM>CONTROL':    [[230, 200], [250, 200], [250, 55], [270, 55]],
+  'IMEM>REGFILE':    [[230, 215], [280, 215]],                                          // new: register numbers
+  'IMEM>SIGNEXT':    [[175, 250], [175, 332], [290, 332]],                              // new: immediate bits
+  'IMEM>NEXTPC':     [[210, 150], [210, 100], [590, 100], [590, 70], [600, 70]],         // new: jump address (Addr12)
   'CONTROL>REGFILE': [[330, 80], [330, 150]],
   'CONTROL>NEXTPC':  [[390, 55], [600, 55]],
-  'REGFILE>SIGNEXT': [[340, 270], [340, 310]],
   'REGFILE>ALU':     [[400, 190], [460, 190]],
+  'REGFILE>DMEM':    [[400, 160], [420, 160], [420, 135], [585, 135], [585, 180], [600, 180]], // new: store data
   'SIGNEXT>ALU':     [[390, 332], [440, 332], [440, 240], [460, 240]],
+  'SIGNEXT>NEXTPC':  [[340, 354], [340, 370], [760, 370], [760, 55], [740, 55]],         // new: offset into the branch adder
   'ALU>DMEM':        [[540, 210], [600, 210]],
   'ALU>WB':          [[540, 210], [570, 210], [570, 295], [750, 295], [750, 230], [770, 230]],
   'ALU>NEXTPC':      [[510, 169], [510, 110], [640, 110], [640, 80]],
   'DMEM>WB':         [[720, 210], [770, 210]],
+};
+// Control signals are drawn dashed. CONTROL>REGFILE (RegWrite) is drawn but is no step's source;
+// CONTROL>NEXTPC (Branch, BranchNE, Jump, Halt) is HALT's source.
+export const DASHED = new Set(['CONTROL>REGFILE', 'CONTROL>NEXTPC']);
+// Old paths, only for records made before stage 8 (steps without `from`): the previous-step rule
+// sends such records along them. They are not wires of the datapath, so they are not in ROUTES and
+// are drawn hidden; one appears only while an old record's step uses it (active, then visited).
+// Steps with `from` never use them. Coordinates are the ones these paths had before stage 8.
+export const LEGACY_ROUTES = {
+  'REGFILE>SIGNEXT': [[340, 270], [340, 310]],
   'DMEM>NEXTPC':     [[700, 150], [700, 80]],
   'WB>NEXTPC':       [[795, 170], [795, 55], [740, 55]],
 };
-// Control signals are drawn dashed.
-const DASHED = new Set(['CONTROL>REGFILE', 'CONTROL>NEXTPC']);
 // Extra wires shown (not hops between steps).
 const WRITEBACK_WIRE = [[820, 210], [850, 210], [850, 385], [255, 385], [255, 245], [280, 245]];
 const PC_LOOP_WIRE = [[670, 30], [670, 12], [50, 12], [50, 170]];
@@ -146,6 +168,13 @@ export class Visualizer {
       svg.append(line);
       this.wires[key] = line;
     }
+    this.legacyWires = {};
+    for (const [key, points] of Object.entries(LEGACY_ROUTES)) {
+      const line = el('polyline', { points: pts(points), class: 'wire legacy' });
+      line.style.display = 'none'; // hidden from the start (clear() in the constructor hides it too)
+      svg.append(line);
+      this.legacyWires[key] = line;
+    }
     this.writeback = el('polyline', { points: pts(WRITEBACK_WIRE), class: 'wire' });
     this.pcLoop = el('polyline', { points: pts(PC_LOOP_WIRE), class: 'wire' });
     svg.append(this.writeback, this.pcLoop);
@@ -191,8 +220,16 @@ export class Visualizer {
       g.classList.toggle('unused', this.record !== null && !used.has(id));
       value.textContent = '';
     }
-    for (const w of [...Object.values(this.wires), this.writeback, this.pcLoop]) {
+    for (const w of [...Object.values(this.wires), ...Object.values(this.legacyWires), this.writeback, this.pcLoop]) {
       w.classList.remove('active', 'visited');
+    }
+    this.#showLegacy();
+  }
+
+  // An old path is shown only while it is lit (active or visited); otherwise it is hidden.
+  #showLegacy() {
+    for (const w of Object.values(this.legacyWires)) {
+      w.style.display = w.classList.contains('active') || w.classList.contains('visited') ? '' : 'none';
     }
   }
 
@@ -219,11 +256,14 @@ export class Visualizer {
     this.#resetClasses();
     for (let i = 0; i <= index; i++) {
       const hop = this.#hop(i);
-      if (hop) this.wires[hop].classList.add('visited');
+      if (hop) this.#wire(hop).classList.add('visited');
+      for (const key of this.#extraWires(i)) this.wires[key].classList.add('visited');
       this.#mark(i);
     }
     const hop = this.#hop(index);
-    if (hop) this.wires[hop].classList.add('active');
+    if (hop) this.#wire(hop).classList.add('active');
+    for (const key of this.#extraWires(index)) this.wires[key].classList.add('active');
+    this.#showLegacy();
     const [x, y] = this.#markerPoint(index);
     this.#placeMarker(x, y);
     if (this.record.steps[index].unit === 'NEXTPC' && !this.record.halted) this.#showNewPc();
@@ -241,28 +281,66 @@ export class Visualizer {
 
   // ---------------- animation ----------------
 
+  // The wire the marker travels to reach step i, or null (the marker then appears on the unit).
+  // With `from` (stage 8): the wire from the first source unit; an empty list means no wire.
+  // Without `from`: from the previous step's unit, exactly as before stage 8, including the three
+  // old paths in LEGACY_ROUTES (revision 2).
   #hop(i) {
-    if (i <= 0) return null;
-    const key = `${this.record.steps[i - 1].unit}>${this.record.steps[i].unit}`;
+    const step = this.record.steps[i];
+    let key;
+    if (Array.isArray(step.from)) {
+      if (step.from.length === 0) return null;
+      key = `${step.from[0]}>${step.unit}`;
+    } else {
+      if (i <= 0) return null;
+      key = `${this.record.steps[i - 1].unit}>${step.unit}`;
+      if (!ROUTES[key] && LEGACY_ROUTES[key]) return key; // an old record on an old path
+    }
     return ROUTES[key] ? key : null;
+  }
+
+  // The drawn line and the points of a hop: a datapath wire, or an old path (old records only).
+  #wire(key) {
+    return this.wires[key] ?? this.legacyWires[key];
+  }
+
+  #path(key) {
+    return ROUTES[key] ?? LEGACY_ROUTES[key];
+  }
+
+  // The wires from the step's other sources, which light up while the marker travels (stage 8).
+  // None for a step without `from`.
+  #extraWires(i) {
+    const step = this.record.steps[i];
+    if (!Array.isArray(step.from)) return [];
+    return step.from.slice(1).map((src) => `${src}>${step.unit}`).filter((key) => ROUTES[key]);
   }
 
   #markerPoint(i) {
     const hop = this.#hop(i);
-    if (hop) return ROUTES[hop].at(-1);
+    if (hop) return this.#path(hop).at(-1);
     const u = LAYOUT[this.record.steps[i].unit];
     return [u.x + u.w / 2, u.y + u.h / 2];
   }
 
   async #animateTo(i, token) {
     const hop = this.#hop(i);
+    const extras = this.#extraWires(i);
     for (const w of Object.values(this.wires)) w.classList.remove('active');
+    for (const key of extras) this.wires[key].classList.add('active');
     if (hop) {
-      this.wires[hop].classList.add('active');
-      await this.#moveAlong(ROUTES[hop], token);
+      // The marker starts at the beginning of the wire. When the source is not the unit it is
+      // on, it jumps there first, which shows that the input comes along a parallel path.
+      this.#wire(hop).classList.add('active');
+      this.#showLegacy();
+      await this.#moveAlong(this.#path(hop), token);
       if (token !== this.token) return;
-      this.wires[hop].classList.remove('active');
-      this.wires[hop].classList.add('visited');
+      this.#wire(hop).classList.remove('active');
+      this.#wire(hop).classList.add('visited');
+      for (const key of extras) {
+        this.wires[key].classList.remove('active');
+        this.wires[key].classList.add('visited');
+      }
     } else {
       const [x, y] = this.#markerPoint(i);
       this.#placeMarker(x, y);
