@@ -8,6 +8,7 @@ import { PipelinedCPU } from './pipeline.js';
 import { PipelineView } from './pipelineView.js';
 import { compare, SINGLE_CYCLE_CLOCK_PS, PIPELINE_CLOCK_PS } from './compare.js';
 import { toSigned16 } from './isa.js';
+import { renderSignals } from './signalInspector.js';
 
 const $ = (id) => document.getElementById(id);
 const sourceEl = $('source');
@@ -99,7 +100,7 @@ function assembleSource() {
     statusEl.className = 'status bad';
     $('pipe-status').textContent = statusEl.textContent;
     $('pipe-status').className = 'status bad';
-    for (const id of ['steps', 'regs', 'dmem', 'pipe-regs']) $(id).innerHTML = '';
+    for (const id of ['steps', 'signals', 'regs', 'dmem', 'pipe-regs']) $(id).innerHTML = '';
     tbody.innerHTML = '';
     $('cycle-title').textContent = '';
     return;
@@ -217,6 +218,9 @@ function render() {
     $('cycle-title').textContent = '';
     steps.innerHTML = '<li class="muted">Press Step to run one instruction.</li>';
   }
+
+  // signals of the last cycle (read-only; empty message when there is no record)
+  renderSignals($('signals'), lastRecord);
 
   // registers
   const changedReg = lastRecord?.changes.reg?.index;

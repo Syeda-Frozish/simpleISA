@@ -12,6 +12,7 @@ CS-339 Computer Architecture — semester project.
 | Assembler (`src/assembler.js`) | ✅ working, tested |
 | Single-cycle CPU (`src/singleCycle.js`) | ✅ working, tested |
 | Visualizer (`src/visualizer.js`) | ✅ single-cycle datapath animation |
+| Signal-level datapath (O2 V1) | ✅ named signals and muxes, signal record, real wires, signal inspector |
 | Pipelined CPU (`src/pipeline.js`) | ✅ 5 stages, stalls, flushes, tested |
 | Comparison (`src/compare.js`) | ✅ cycles, CPI, stalls, flushes, execution time |
 | Report + GitHub Pages | ⬜ next |
@@ -26,24 +27,67 @@ simpleISA/
 │   ├── isa.js          opcodes, formats, encode/decode — shared by all modules
 │   ├── assembler.js    assembly text -> machine code
 │   ├── components.js   ALU, register file, memory, control unit
+│   ├── datapath.js     mux() and the list of datapath signals (names, meanings)
 │   ├── singleCycle.js  single-cycle CPU (produces the trace)
 │   ├── visualizer.js   draws the datapath and animates the trace
+│   ├── signalInspector.js  the read-only "Signals" table
 │   ├── pipeline.js     5-stage pipelined CPU (stall + flush)
 │   ├── pipelineView.js draws the stage boxes and pipeline diagram
 │   ├── compare.js      runs a program on both CPUs and compares them
 │   └── main.js         connects the page to the modules
 ├── programs/           example assembly programs (*.asm)
-├── tests/              automated tests (npm test)
+├── tests/              automated tests (npm test); tests/support/ and tests/fixtures/ hold helpers and the golden master
 ├── tools/
 │   ├── asm.js          command-line assembler
 │   ├── run.js          run a program on the single-cycle CPU
 │   ├── pipe.js         run a program on the pipelined CPU
-│   └── compare.js      comparison table for all programs (--csv for Sheets)
+│   ├── compare.js      comparison table for all programs (--csv for Sheets)
+│   └── record-golden-master.js  recorded the golden master once, before the CPU changes
 └── docs/
     ├── ISA_SPEC.md     the instruction set specification
+    ├── DATAPATH.md     the signal-level single-cycle datapath: signals, muxes, control, wires
+    ├── COMPATIBILITY_RULES.md  how the CPUs behave on errors and stops (not part of the ISA)
     ├── PIPELINE.md     pipeline design, hazards, results
     └── TRACE_FORMAT.md what the CPU gives the visualizer
 ```
+
+## Signal-level datapath (O2 V1)
+
+The single-cycle CPU is built from named signals and multiplexers (muxes), as described in
+`docs/DATAPATH.md`. Each instruction's trace record (`docs/TRACE_FORMAT.md`) now also holds:
+
+- `signals`: the 25 data signals (PC, the instruction fields, register ports, ALU, memory, next PC)
+  and the 13 control signals, with the values the CPU actually used; `null` means "not produced
+  in this cycle";
+- `from` on each animation step: the unit or units its input really came from. The animation
+  follows the real wire from that unit.
+
+**Signal inspector.** In the page, the single-cycle panel has a **Signals** box under
+**This cycle**. Press **Step** (or **Run to end**) and it lists every signal of the instruction
+that just ran, grouped as Fetch, Fields, Registers, Execute, Memory, Next PC and Control, with its
+value and a one-line meaning:
+
+- 16-bit values are shown as signed decimal and hex, e.g. `-1 (0xFFFF)`; instruction fields as
+  unsigned numbers, e.g. `13 (0xD)`; register numbers as `3 (R3)`; addresses as plain numbers
+  (a branch target can be `-1`);
+- true/false and select names (`imm`, `F8_6`, `ADD`) are shown as words, and an empty value as `—`;
+- rows such as "ALU input A (same as ReadData1)" show a value that is stored once under its own name.
+
+The box is read-only: it only formats `record.signals` and calculates nothing. It is cleared by
+**Reset** and by a new **Assemble**, and shows a short message when there is no record.
+
+**Tests added for O2 V1** (all run by `npm test`):
+
+| File | Checks |
+|---|---|
+| `goldenMaster.test.js` | the CPU still matches a recording made before any change |
+| `referenceModel.test.js` | the CPU agrees with an independent model of the ISA |
+| `crossCheck.test.js` | the single-cycle and pipelined CPUs agree on random programs |
+| `control.test.js` | the 13 control signals for every instruction |
+| `datapath.test.js` | every mux and the selection each instruction makes |
+| `signals.test.js` | the signal record: hand-checked values, empty values, signals vs. state |
+| `routes.test.js` | every animation step has a real wire, and every drawn wire is real |
+| `inspector.test.js` | every row of the Signals box equals the record, formatting, empty values |
 
 ## How to run
 
