@@ -54,7 +54,7 @@ main {
 .panel-head h2 { margin: 0; font-size: 16px; }
 h3 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 18px 0 8px; text-transform: uppercase; letter-spacing: 0.04em; }
 
-.row { display: flex; gap: 8px; align-items: center; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
 button, select {
   border-radius: 6px;
@@ -71,7 +71,7 @@ select { background: var(--bg); color: var(--text); border: 1px solid var(--bord
 
 textarea {
   width: 100%;
-  height: 560px;
+  height: 520px;
   background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border);
@@ -116,7 +116,9 @@ tr.current td { background: var(--highlight); }
 .muted { color: var(--muted); font-weight: normal; text-transform: none; letter-spacing: 0; }
 .good { color: var(--good); }
 .bad { color: var(--bad); }
-.error { color: var(--bad); font-family: var(--mono); font-size: 14px; margin-top: 8px; }
+.error { display: block; width: 100%; text-align: left; color: var(--bad); font-family: var(--mono); font-size: 14px; margin-top: 8px; }
+button.error { background: rgba(248, 113, 113, 0.08); border: 1px solid rgba(248, 113, 113, 0.35); padding: 6px 10px; }
+button.error:hover { border-color: var(--bad); }
 
 /* ---------------- visualizer ---------------- */
 .viz { margin: 20px 28px 0; }
@@ -225,3 +227,110 @@ table.signals td { white-space: nowrap; }
 table.signals td.sig-empty { color: var(--muted); }
 table.signals td.sig-meaning { color: var(--muted); font-family: system-ui, 'Segoe UI', sans-serif; white-space: normal; }
 table.signals tr.sig-group td { color: var(--muted); background: var(--bg); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+
+/* ---------------- editor: line numbers + highlighted lines ---------------- */
+.editor {
+  --lh: 21px;
+  display: flex;
+  height: 520px;
+  min-height: 200px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  resize: vertical;
+}
+.editor:focus-within { border-color: var(--accent); }
+.gutter {
+  flex: 0 0 auto;
+  min-width: 42px;
+  padding: 12px 8px 12px 6px;
+  overflow: hidden;
+  text-align: right;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: var(--lh);
+  color: #4b5277;
+  border-right: 1px solid var(--border);
+  user-select: none;
+}
+.gutter div { height: var(--lh); }
+.gutter .err { color: var(--bad); font-weight: 700; cursor: help; }
+.gutter .cur { color: var(--changed); }
+.editor-body { position: relative; flex: 1; min-width: 0; overflow: hidden; }
+.backdrop { position: absolute; inset: 12px 0 auto 0; pointer-events: none; }
+.backdrop div { height: var(--lh); }
+.backdrop .err { background: rgba(248, 113, 113, 0.16); box-shadow: inset 3px 0 0 var(--bad); }
+.backdrop .cur { background: var(--highlight); box-shadow: inset 3px 0 0 var(--changed); }
+.editor textarea {
+  position: relative;
+  height: 100%;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  line-height: var(--lh);
+  font-size: 14px;
+  white-space: pre;
+  overflow: auto;
+  resize: none;
+  outline: none;
+}
+
+/* ---------------- ISA cheat sheet ---------------- */
+.cheat { margin-top: 14px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+.cheat summary { cursor: pointer; padding: 10px 12px; font-weight: 600; font-size: 14px; list-style: none; }
+.cheat summary::-webkit-details-marker { display: none; }
+.cheat summary::before { content: '▸'; display: inline-block; width: 16px; color: var(--accent); transition: transform 0.15s; }
+.cheat[open] summary::before { transform: rotate(90deg); }
+.cheat-body { padding: 0 12px 12px; }
+.cheat-body p { margin: 0 0 6px; }
+.cheat h4 { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin: 14px 0 6px; }
+.cheat code { font-family: var(--mono); font-size: 12.5px; color: var(--accent); }
+.cheat-table { max-height: 260px; }
+.cheat-table td:nth-child(2) { color: var(--text); font-weight: 600; }
+.cheat-table td:nth-child(1), .cheat-table td:nth-child(3) { color: var(--accent); }
+.cheat-list { margin: 0; padding-left: 18px; line-height: 1.8; }
+.formats { display: flex; flex-direction: column; gap: 6px; font-family: var(--mono); font-size: 12px; }
+.fmt { display: flex; align-items: stretch; gap: 2px; }
+.fmt-name { width: 22px; align-self: center; color: var(--muted); font-weight: 700; }
+.fmt .f { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 4px 2px; background: var(--highlight); border-radius: 3px; min-width: 0; }
+.fmt .f i { font-style: normal; font-size: 10px; color: var(--muted); }
+.fmt .f.dim { opacity: 0.55; }
+.fmt .w3 { flex: 3; } .fmt .w4 { flex: 4; } .fmt .w6 { flex: 6; } .fmt .w12 { flex: 12; }
+
+/* ---------------- small screens ---------------- */
+.datapath-wrap { overflow-x: auto; }
+.compare-out { overflow-x: auto; }
+
+@media (max-width: 1000px) {
+  .viz { margin: 16px 16px 0; }
+  main { padding: 16px; gap: 16px; }
+  .wide { margin: 0 16px 16px; }
+  header { padding: 16px 16px 4px; }
+  .pipe-stages { flex-wrap: wrap; }
+  .pipe-stages .stage { flex: 1 1 150px; }
+  .pipe-stages .stage-arrow { display: none; }
+  .cells-8 { grid-template-columns: repeat(4, 1fr); }
+}
+
+@media (max-width: 640px) {
+  header h1 { font-size: 22px; }
+  header p { font-size: 14px; }
+  .panel { padding: 12px; }
+  .viz { margin: 12px 10px 0; }
+  main { padding: 12px 10px; }
+  .wide { margin: 0 10px 12px; }
+  .panel-head { align-items: flex-start; }
+  button, select { padding: 8px 11px; font-size: 13px; }
+  .datapath { min-width: 640px; }
+  .caption { font-size: 14px; }
+  .editor { height: 340px; }
+  .two { grid-template-columns: 1fr; }
+  .cells { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .cell { padding: 5px 6px; font-size: 12px; }
+  .listing th:nth-child(3), .listing td:nth-child(3) { display: none; } /* binary column */
+  table.signals td.sig-meaning, table.signals th:nth-child(3) { display: none; }
+  .pipe-stages .stage { flex: 1 1 100%; }
+  .bar-val { white-space: normal; }
+  .sep { display: none; }
+}

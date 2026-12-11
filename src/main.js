@@ -9,9 +9,10 @@ import { PipelineView } from './pipelineView.js';
 import { compare, SINGLE_CYCLE_CLOCK_PS, PIPELINE_CLOCK_PS } from './compare.js';
 import { toSigned16 } from './isa.js';
 import { renderSignals } from './signalInspector.js';
+import { Editor } from './editor.js';
 
 const $ = (id) => document.getElementById(id);
-const sourceEl = $('source');
+const editor = new Editor($('source'), $('gutter'), $('backdrop'));
 const errorsEl = $('errors');
 const statusEl = $('status');
 const tbody = document.querySelector('#listing tbody');
@@ -27,6 +28,7 @@ const viz = new Visualizer($('datapath'), $('caption'), highlightStep);
 let pipe = null; // the pipelined CPU (runs the same program independently)
 const pipeView = new PipelineView({ stages: $('pipe-stages'), events: $('pipe-events'), grid: $('pipe-grid') });
 const EXAMPLES = ['sum.asm', 'fibonacci.asm', 'array.asm'];
+const exampleText = {}; // name -> text, filled as examples are fetched
 
 // ---------------- buttons ----------------
 
@@ -71,29 +73,35 @@ loadExample();
 async function loadExample() {
   const name = $('example').value;
   try {
-    const res = await fetch(`programs/${name}`);
-    sourceEl.value = await res.text();
+    editor.value = await fetchExample(name);
   } catch {
-    sourceEl.value = '# could not load programs/' + name;
+    editor.value = '# could not load programs/' + name;
   }
   assembleSource();
 }
 
 function assembleSource() {
   stopAutoPlay();
-  program = assemble(sourceEl.value);
+  program = assemble(editor.value);
   errorsEl.innerHTML = '';
   cpu = null;
   pipe = null;
   lastRecord = null;
   viz.clear();
   pipeView.reset();
+  editor.setErrors(program.ok ? [] : program.errors);
+  editor.setCurrentLine(null);
 
   if (!program.ok) {
     for (const e of program.errors) {
-      const div = document.createElement('div');
+      const div = document.createElement(e.line > 0 ? 'button' : 'div');
       div.className = 'error';
-      div.textContent = `Line ${e.line}: ${e.message}`;
+      div.textContent = e.line > 0 ? `Line ${e.line}: ${e.message}` : e.message;
+      if (e.line > 0) {
+        div.type = 'button';
+        div.title = 'Go to this line';
+        div.addEventListener('click', () => editor.goToLine(e.line));
+      }
       errorsEl.appendChild(div);
     }
     statusEl.textContent = `${program.errors.length} error(s) — fix them and assemble again.`;
@@ -142,6 +150,7 @@ function stopAutoPlay() {
 function runToEnd() {
   if (!cpu || cpu.halted) return;
   stopAutoPlay();
+  viz.clear(); // cancels an animation that is still running
   const { trace } = cpu.run();
   lastRecord = trace.at(-1) ?? lastRecord;
   busy = false;
@@ -201,6 +210,9 @@ function render() {
   const current = tbody.querySelector('tr.current');
   if (current) current.parentElement.parentElement.parentElement.scrollTop = current.offsetTop - 40;
 
+  // the editor marks the source line of that instruction
+  editor.setCurrentLine(lastRecord ? program.listing.find((r) => r.address === lastRecord.pc)?.line : null);
+
   // steps of the last cycle
   const steps = $('steps');
   steps.innerHTML = '';
@@ -259,12 +271,12 @@ async function compareAll() {
   out.innerHTML = '<p class="muted">Running…</p>';
   const rows = [];
   for (const name of EXAMPLES) {
-    const text = await (await fetch(`programs/${name}`)).text();
+    const text = await fetchExample(name);
     const p = assemble(text);
     if (p.ok) rows.push({ name, ...compare(p) });
   }
   // also the program currently in the editor, if it is not one of the examples
-  if (program?.ok && !EXAMPLES.some((n) => sourceEl.value.trim().startsWith(`# ${n}`))) {
+  if (program?.ok && !EXAMPLES.some((n) => exampleText[n]?.trim() === editor.value.trim())) {
     rows.push({ name: 'your program', ...compare(program) });
   }
 
@@ -300,6 +312,25 @@ async function compareAll() {
 function highlightStep(index) {
   $('steps').querySelectorAll('li').forEach((li, i) => li.classList.toggle('active', i === index));
 }
+
+async function fetchExample(name) {
+  if (!(name in exampleText)) {
+    const res = await fetch(`programs/${name}`);
+    if (!res.ok) throw new Error(`programs/${name}: ${res.status}`);
+    exampleText[name] = await res.text();
+  }
+  return exampleText[name];
+}
+
+// Keyboard: Space = step, arrows = previous/next animation step, R = run to end.
+// Ignored while typing in the editor or a form field.
+document.addEventListener('keydown', (e) => {
+  if (e.target.closest('textarea, input, select, button') || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === ' ') { e.preventDefault(); stepAnimated(); }
+  else if (e.key === 'ArrowLeft') { stopAutoPlay(); viz.prev(); }
+  else if (e.key === 'ArrowRight') { stopAutoPlay(); viz.next(); }
+  else if (e.key === 'r' || e.key === 'R') runToEnd();
+});
 
 function cell(label, value, changed) {
   return `<div class="cell${changed ? ' changed' : ''}"><span>${label}</span><b>${value}</b></div>`;

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SimpleISA</title>
   <link rel="stylesheet" href="css/style.css" />
+  <link rel="icon" href="data:," />
 </head>
 <body>
   <header>
@@ -22,9 +23,9 @@
         <button id="run-btn" class="secondary">Run to end ▶▶</button>
         <button id="reset-btn" class="secondary">Reset</button>
         <span class="sep"></span>
-        <button id="prev-btn" class="secondary" title="Previous step">◀</button>
-        <button id="replay-btn" class="secondary" title="Replay this instruction">↻</button>
-        <button id="next-btn" class="secondary" title="Next step">▶</button>
+        <button id="prev-btn" class="secondary" title="Previous step" aria-label="Previous step">◀</button>
+        <button id="replay-btn" class="secondary" title="Replay this instruction" aria-label="Replay this instruction">↻</button>
+        <button id="next-btn" class="secondary" title="Next step" aria-label="Next step">▶</button>
         <select id="speed" title="Animation speed">
           <option value="slow">Slow</option>
           <option value="normal" selected>Normal</option>
@@ -32,9 +33,9 @@
         </select>
       </div>
     </div>
-    <div id="datapath"></div>
+    <div id="datapath" class="datapath-wrap"></div>
     <div id="caption" class="caption"></div>
-    <div id="status" class="status">Assemble a program to start.</div>
+    <div id="status" class="status" aria-live="polite">Assemble a program to start.</div>
   </section>
 
   <main>
@@ -51,15 +52,71 @@
           <button id="assemble-btn">Assemble</button>
         </div>
       </div>
-      <textarea id="source" spellcheck="false"></textarea>
-      <div id="errors"></div>
+      <div class="editor">
+        <div id="gutter" class="gutter" aria-hidden="true"></div>
+        <div class="editor-body">
+          <div id="backdrop" class="backdrop" aria-hidden="true"></div>
+          <textarea id="source" spellcheck="false" wrap="off" autocapitalize="off" autocomplete="off" aria-label="Assembly source code"></textarea>
+        </div>
+      </div>
+      <div id="errors" role="alert"></div>
+
+      <details class="cheat" id="cheat">
+        <summary>ISA cheat sheet</summary>
+        <div class="cheat-body">
+          <p class="small muted">16-bit instructions · 8 registers <code>R0</code>–<code>R7</code> (<code>R0</code> is always 0) ·
+            256-word instruction and data memories · PC + 1 per instruction · immediates are 6-bit signed (−32…31).</p>
+
+          <h4>Formats</h4>
+          <div class="formats">
+            <div class="fmt"><span class="fmt-name">R</span>
+              <span class="f w4">opcode<i>15–12</i></span><span class="f w3">rd<i>11–9</i></span><span class="f w3">rs<i>8–6</i></span><span class="f w3">rt<i>5–3</i></span><span class="f w3 dim">000<i>2–0</i></span></div>
+            <div class="fmt"><span class="fmt-name">I</span>
+              <span class="f w4">opcode<i>15–12</i></span><span class="f w3">rA<i>11–9</i></span><span class="f w3">rB<i>8–6</i></span><span class="f w6">imm<i>5–0</i></span></div>
+            <div class="fmt"><span class="fmt-name">J</span>
+              <span class="f w4">opcode<i>15–12</i></span><span class="f w12">address<i>11–0</i></span></div>
+          </div>
+
+          <h4>Instructions</h4>
+          <div class="scroll cheat-table">
+            <table>
+              <thead><tr><th>Op</th><th>Name</th><th>Syntax</th><th>Does</th></tr></thead>
+              <tbody>
+                <tr><td>0</td><td>ADD</td><td>ADD rd, rs, rt</td><td>rd = rs + rt</td></tr>
+                <tr><td>1</td><td>SUB</td><td>SUB rd, rs, rt</td><td>rd = rs − rt</td></tr>
+                <tr><td>2</td><td>AND</td><td>AND rd, rs, rt</td><td>rd = rs &amp; rt</td></tr>
+                <tr><td>3</td><td>OR</td><td>OR rd, rs, rt</td><td>rd = rs | rt</td></tr>
+                <tr><td>4</td><td>XOR</td><td>XOR rd, rs, rt</td><td>rd = rs ^ rt</td></tr>
+                <tr><td>5</td><td>SLT</td><td>SLT rd, rs, rt</td><td>rd = (rs &lt; rt) ? 1 : 0, signed</td></tr>
+                <tr><td>6</td><td>SLL</td><td>SLL rd, rs, rt</td><td>rd = rs &lt;&lt; (rt &amp; 15)</td></tr>
+                <tr><td>7</td><td>SRL</td><td>SRL rd, rs, rt</td><td>rd = rs &gt;&gt;&gt; (rt &amp; 15)</td></tr>
+                <tr><td>8</td><td>ADDI</td><td>ADDI rA, rB, imm</td><td>rA = rB + imm</td></tr>
+                <tr><td>9</td><td>LW</td><td>LW rA, imm(rB)</td><td>rA = DMem[rB + imm]</td></tr>
+                <tr><td>A</td><td>SW</td><td>SW rA, imm(rB)</td><td>DMem[rB + imm] = rA</td></tr>
+                <tr><td>B</td><td>BEQ</td><td>BEQ rA, rB, label</td><td>if rA == rB: PC = PC + 1 + imm</td></tr>
+                <tr><td>C</td><td>BNE</td><td>BNE rA, rB, label</td><td>if rA != rB: PC = PC + 1 + imm</td></tr>
+                <tr><td>D</td><td>J</td><td>J label</td><td>PC = address</td></tr>
+                <tr><td>E</td><td>HALT</td><td>HALT</td><td>stop</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h4>Pseudo-instructions and directives</h4>
+          <ul class="small cheat-list">
+            <li><code>NOP</code> → <code>ADD R0, R0, R0</code> · <code>MOV rd, rs</code> → <code>ADD rd, rs, R0</code> · <code>LI rd, imm</code> → <code>ADDI rd, R0, imm</code></li>
+            <li><code>.data</code> / <code>.text</code> switch sections · <code>name: .word 4, 7, 1</code> puts values in data memory from address 0</li>
+            <li>Labels end with <code>:</code> · comments start with <code>#</code></li>
+            <li>Branch if a &lt; b: <code>SLT t, a, b</code> then <code>BNE t, R0, label</code></li>
+          </ul>
+        </div>
+      </details>
     </section>
 
     <!-- Right column: CPU state -->
     <section class="panel">
       <h3 class="first">Program</h3>
       <div class="scroll">
-        <table id="listing">
+        <table id="listing" class="listing">
           <thead><tr><th>Addr</th><th>Hex</th><th>Binary</th><th>Source</th></tr></thead>
           <tbody></tbody>
         </table>
@@ -94,7 +151,7 @@
         <button id="pipe-reset-btn" class="secondary">Reset</button>
       </div>
     </div>
-    <div id="pipe-status" class="status">Assemble a program to start.</div>
+    <div id="pipe-status" class="status" aria-live="polite">Assemble a program to start.</div>
 
     <div id="pipe-stages" class="pipe-stages"></div>
 
@@ -121,7 +178,7 @@
       single-cycle clock = 800 ps (slowest instruction), pipelined clock = 200 ps (slowest stage).
       Execution time = cycles × clock period.
     </p>
-    <div id="compare-out"></div>
+    <div id="compare-out" class="compare-out"></div>
   </section>
 
   <script type="module" src="src/main.js"></script>
