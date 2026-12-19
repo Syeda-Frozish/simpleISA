@@ -72,6 +72,7 @@ export class PipelinedCPU {
     const events = [];
     const changes = { reg: null, mem: null };
     let stalled = false;
+    let stallCause = null; // which older instruction the stalled one waits for
     let flushedNow = 0;
     let finished = false;
 
@@ -163,6 +164,7 @@ export class PipelinedCPU {
           this.stalls++;
           const r = destRegOf(producer);
           const where = producer === idex ? 'EX' : 'MEM';
+          stallCause = { id: producer.id, pc: producer.pc, asm: producer.asm, reg: r, stage: where };
           stages.ID = slot(ifid, 'stall', `waits for R${r}`);
           events.push({ stage: 'ID', text: `${ifid.asm}: STALL, needs R${r} but ${producer.asm} (in ${where}) has not written it yet` });
           newIdex = BUBBLE; // send a bubble down the pipeline
@@ -210,7 +212,7 @@ export class PipelinedCPU {
       if (!(e instanceof CPUError)) throw e;
       this.halted = true;
       this.error = e.message;
-      return this.#record(stages, events, changes, stalled, flushedNow);
+      return this.#record(stages, events, changes, stalled, flushedNow, stallCause);
     }
 
     // clock edge: pipeline registers take their new values
@@ -220,7 +222,7 @@ export class PipelinedCPU {
     this.memwb = newMemwb;
     if (finished) this.halted = true;
 
-    return this.#record(stages, events, changes, stalled, flushedNow);
+    return this.#record(stages, events, changes, stalled, flushedNow, stallCause);
   }
 
   /** Run until HALT leaves WB, an error, or maxCycles. */
@@ -263,13 +265,14 @@ export class PipelinedCPU {
     return inst;
   }
 
-  #record(stages, events, changes, stalled, flushed) {
+  #record(stages, events, changes, stalled, flushed, stallCause = null) {
     return {
       cycle: this.cycle,
       stages,
       events,
       changes,
       stall: stalled,
+      stallCause, // { id, pc, asm, reg, stage } of the instruction the stall waits for, or null
       flushed,
       nextPc: this.pc,
       halted: this.halted,

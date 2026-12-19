@@ -168,6 +168,7 @@ Values in `values` are raw 16-bit numbers (0..65535). Use `toSigned16()` from `i
   ],
   changes: { reg: null, mem: null },// same shape as single-cycle
   stall: true,                      // ID stalled this cycle
+  stallCause: { id: 1, pc: 1, asm: 'ADDI R2, R0, 5', reg: 2, stage: 'EX' }, // what ID waits for, or null
   flushed: 0,                       // instructions flushed this cycle
   nextPc: 3,
   halted: false,
@@ -178,6 +179,9 @@ Values in `values` are raw 16-bit numbers (0..65535). Use `toSigned16()` from `i
 - `id` is a number given to every fetched instruction, in fetch order. The pipeline diagram
   uses it as the row.
 - `status`: `'ok'`, `'stall'` (held in place this cycle) or `'flushed'` (wrong path, discarded).
+- `stallCause`: on a stall cycle, the older instruction that has not written the register yet
+  (`reg`) and the stage it is in (`EX` or `MEM`); `null` on every other cycle. The page uses it to
+  mark the producer in the stage boxes and in the pipeline diagram.
 
 `run()` returns `{ trace, stats, stoppedBy }` like the single-cycle CPU. Pipelined `stats`:
 `{ cycles, instructions, cpi, stalls, flushes }`. `stalls` counts stall cycles, `flushes`
