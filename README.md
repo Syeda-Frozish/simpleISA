@@ -32,9 +32,16 @@ simpleISA/
 │   ├── visualizer.js   draws the datapath and animates the trace
 │   ├── signalInspector.js  the read-only "Signals" table
 │   ├── pipeline.js     5-stage pipelined CPU (stall + flush)
-│   ├── pipelineView.js draws the stage boxes and pipeline diagram
+│   ├── pipelineView.js draws the stage cards and pipeline diagram
 │   ├── compare.js      runs a program on both CPUs and compares them
-│   └── main.js         connects the page to the modules
+│   ├── editor.js       the assembly editor (syntax colours, line numbers, error lines)
+│   ├── main.js         connects the page to the modules (views, buttons, keyboard)
+│   └── ui/
+│       ├── highlight.js    syntax colouring for assembly
+│       ├── isaPage.js      the ISA reference page and the encoder / decoder
+│       ├── compareView.js  charts and table of the comparison page
+│       ├── aboutPage.js    the About page (team names are in TEAM at the top)
+│       └── heroAnim.js     the live pipeline picture on the start page
 ├── programs/           example assembly programs (*.asm)
 ├── tests/              automated tests (npm test); tests/support/ and tests/fixtures/ hold helpers and the golden master
 ├── tools/
@@ -88,10 +95,29 @@ The box is read-only: it only formats `record.signals` and calculates nothing. I
 | `signals.test.js` | the signal record: hand-checked values, empty values, signals vs. state |
 | `routes.test.js` | every animation step has a real wire, and every drawn wire is real |
 | `inspector.test.js` | every row of the Signals box equals the record, formatting, empty values |
+| `frontend.test.js` | syntax colouring keeps every character; encoder / decoder match the spec's example encodings |
 
 ## How to run
 
-**In the browser:** open the folder in VS Code, right-click `index.html` → **Open with Live Server**.
+**In the browser:** open the folder in VS Code, right-click `index.html` → **Open with Live Server**
+(or run `python -m http.server` in the folder and open http://localhost:8000). No build step and no Node.js needed.
+
+The page has six views, chosen from the top bar (the address changes too, e.g. `#pipeline`):
+
+| View | What it does |
+|---|---|
+| Home | start page: the two modes, how it works, an example program |
+| Single-cycle | editor, animated datapath, "This cycle" steps, signal inspector, registers, data memory |
+| Pipelined | editor, five stage cards with pipeline registers, pipeline diagram with stall and flush causes |
+| Compare | both CPUs on every example (and your program): speedup, time, cycles and CPI charts, table |
+| ISA reference | the spec on one page, instruction table with filters, encoder / decoder |
+| About | team, what we built, how the code fits together, links to the docs |
+
+Editor: syntax colours, **Ctrl+Enter** assembles, **Tab / Shift+Tab** indent, **Ctrl+/** comments lines.
+Your program is saved in the browser; you can also open and download `.asm` files or copy a share link.
+Simulators: **Step**, **Back** (one instruction or cycle back), **Auto-play**, **Run to end**, **Reset**,
+Dec / Hex switch, and **All 256 words** for the whole data memory. Press **?** for every keyboard shortcut,
+and use the sun / moon button for the light or dark theme.
 
 **Assemble a file in the terminal:**
 ```
